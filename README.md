@@ -1,7 +1,16 @@
 # Edge LLM Decode Core
 
-**A synthesizable Verilog-2001 accelerator for the auto-regressive decode phase of LLM attention,
-built around the memory subsystem rather than the MAC array.**
+![RTL](https://img.shields.io/badge/RTL-Verilog--2001-blue)
+![Simulation](https://img.shields.io/badge/cocotb-16%2F16%20PASS-brightgreen)
+![Formal Golden](https://img.shields.io/badge/Z3%20Formal%20Golden-19%2F19%20PROVED-brightgreen)
+![Formal RTL](https://img.shields.io/badge/SymbiYosys%20RTL-6%2F6%20UNBOUNDED-brightgreen)
+![Mutation](https://img.shields.io/badge/Mutation%20Testing-9%2F9%20Mutants%20Caught-brightgreen)
+
+**A synthesizable Verilog-2001 StreamingLLM decode accelerator: Attention-Sink + circular sliding-window
+KV cache (fixed 68 rows), on-the-fly INT8→INT4 quantisation, a dual-bank ping-pong buffer that hides operand
+prefetch behind compute, and an INT8 4×4 systolic array with INT32 accumulators (8×8 also verified).**
+It is verified by a 3-tier stack: cocotb against a bit-exact Python golden model, Z3 bit-vector proofs of the
+datapath, and Yosys/SymbiYosys **unbounded** proofs on the real RTL through `bind`-attached SVA, all cross-checked by mutation testing.
 
 Decode is limited by memory bandwidth, not compute. Every generated token re-reads the whole
 KV cache for a handful of multiply-accumulates. This core combines an INT8 systolic array with a
@@ -15,6 +24,75 @@ KV-cache controller that attacks the **memory wall** from two sides:
 
 Everything is verified bit-exactly against a Python golden model with cocotb, and taken through
 synthesis and place & route with open-source tools.
+
+---
+
+## Streaming Datapath
+
+```mermaid
+flowchart LR
+    S["s_axis<br/>AXI4-Stream in"] --> P["Command parser<br/>CFG / APPEND / LOAD / SCORE / CONTEXT / CLEAR"]
+    P -- "APPEND (k_t, v_t)" --> Q["INT8 to INT4<br/>round-half-up quantiser<br/>+ nibble pack"]
+    Q --> KV
+    subgraph KV["kv_cache_controller: 68-row K and V SRAM"]
+        direction TB
+        SK["Rows 0..3<br/>Immutable Attention Sinks"]
+        WN["Rows 4..67<br/>64-row circular window<br/>slot = SINK + (head and 63)"]
+    end
+    KV --> U["INT4 to INT8 dequantiser<br/>sign-extend, shift = min(sigma, 4)"]
+    P -- "LOAD (Q / P operands)" --> PP
+    subgraph PP["ping_pong_buffer"]
+        direction TB
+        BA["Bank A: FILLING<br/>(prefetch of next operand)"]
+        BB["Bank B: COMPUTE<br/>(feeding the array)"]
+        BA <-. "swap on commit / release" .-> BB
+    end
+    U --> SA["4x4 systolic array<br/>INT8 x INT8, INT32 accumulators"]
+    PP --> SA
+    SA --> CAP["capture + serializer"]
+    CAP --> M["m_axis<br/>AXI4-Stream out (INT32)"]
+```
+
+The ping-pong banks carry the Q / P operands, so the next operand streams in while the array computes on
+the other bank. K and V reach the array through the quantised cache and the unpacker.
+
+## Verification Architecture
+
+```mermaid
+flowchart TB
+    G["Golden Python model<br/>tb/golden_model.py<br/>bit-exact reference"]
+    subgraph T1["Tier 1: simulation"]
+        C["cocotb RTL regression<br/>Icarus, 16 tests, 4 configs<br/>random valid / ready"]
+    end
+    subgraph T2["Tier 2: Z3 SMT bit-vector proofs"]
+        Z["fv/test_formal_golden.py<br/>19 proof groups<br/>quantiser, overflow, pointers, read FSM"]
+    end
+    subgraph T3["Tier 3: RTL formal"]
+        Y["Yosys read_slang + SymbiYosys + Z3<br/>SVA attached with bind<br/>k-induction + cover"]
+    end
+    R[("rtl/*.v<br/>pure Verilog-2001")]
+    M{{"Mutation testing<br/>9 broken RTL / model variants"}}
+    G <--> C
+    G <--> Z
+    C --> R
+    Y --> R
+    Z -. "models RTL expressions" .-> R
+    M -. "each mutant must be rejected" .-> C
+    M -. "each mutant must be rejected" .-> Y
+```
+
+### Formal verification and mutation highlights
+
+| Area | What is proved | Method |
+|------|----------------|--------|
+| Ping-pong buffer (RTL) | Banks never both `FILLING` or both `COMPUTE`; a `COMPUTE` bank is never written; a `COMPUTE` bank leaves only through release; deadlock-free; all 8 bank/state combinations, the A/B overlap and the full loop reachable | SymbiYosys k-induction (**unbounded**) + cover |
+| `m_axis` backpressure (RTL) | While `tvalid && !tready`: `tvalid` held, `tdata` and `tlast` unchanged; proved at N=2 and at the default N=4 build | SymbiYosys k-induction (**unbounded**) + cover |
+| Cache pointers | `slot(head+1)` is the ring successor for every 32-bit `head`, including the `2^32` wrap (`0xFFFFFFFF → 0`); all writes stay in the 68 rows; sinks are never overwritten | Z3 |
+| Dequantiser | `shift ≤ 4` is exactly what makes the 8-bit lane overflow-free: proved safe with the clamp, and an overflow witness exists at shift 5 | Z3 |
+| Quantiser, PE, read FSM | RTL quantiser equals spec for all 2048 inputs; INT8×INT8 fits INT16; INT32 accumulator never wraps; read FSM matches the golden model | Z3 + co-simulation |
+| Mutation testing | **9/9 mutants caught**: 7 RTL mutants rejected by the formal assertions, 2 simulation mutants rejected by cocotb | `fv/test_formal_rtl.py`, [doc 03 §4.4](docs/03_verification_guide.md) |
+
+Full property list, mutant table and limits: [`docs/05_formal_verification.md`](docs/05_formal_verification.md).
 
 ---
 
@@ -172,6 +250,20 @@ Reports land in `build/synth/`: `yosys_xc7_*.rpt` (Xilinx 7-series resources),
 | Core 4×4, 32-bit result port (`top_w1`) | 4/4 | Same suite through the narrow port (`OUT_LANES = 1`) |
 | Formal, Z3 (`fv/test_formal_golden.py`) | 19/19 | Quantiser / dequantiser equivalence, no-overflow, cache pointer invariants, read-FSM co-simulation against the golden model, PE and accumulator bounds |
 | Formal, RTL (`fv/test_formal_rtl.py`) | 6/6 | Yosys + SymbiYosys + Z3 on the real RTL via `bind`ed SVA: ping-pong banks never both `FILLING` / `COMPUTE`, no write into a `COMPUTE` bank, deadlock-free, every FSM state covered; `m_axis` `tdata` / `tlast` / `tvalid` stable under backpressure (k-induction, unbounded); 7/7 RTL mutants caught |
+
+### Post-route FPGA PPA (Lattice ECP5 LFE5UM-85F, speed 8)
+
+Yosys `synth_ecp5` + nextpnr-ecp5, 200 MHz target, default 4×4 core (`build/synth`):
+
+| Resource | Used | Notes |
+|----------|------|-------|
+| `LUT4` | 3 966 | 4 890 `TRELLIS_COMB` including carry / wide-mux sites |
+| `TRELLIS_FF` | 4 495 | |
+| `DP16KD` block RAM | 6 | 4 hold the INT4 K/V cache, 2 the ping-pong banks |
+| `MULT18X18D` DSP | 16 | one per PE |
+| Fmax | 140.3 MHz (reported run); 135.5–142.4 MHz across 6 seeds | 200 MHz target **not met**, bounded by EBR clock-to-out and a combinational MULT18 (docs/04 §4) |
+
+Reproduce: `python tb/run_tests.py all` (sims + formal), then `yosys -c scripts/synth.tcl` (reports in `build/synth/`).
 
 ### Implementation
 
