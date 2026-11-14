@@ -69,12 +69,18 @@ tb/
   test_llm_core.py        end-to-end AXI tests (decode loop, corners, ping-pong, reconfig)
   tb_utils.py             AXI4-Stream source/sink with random valid/ready
   kv_cache_tb_top.v       KV test harness;  vcd_dump.v  optional VCD dumper
-  run_tests.py            cocotb runner (no make required)
+  run_tests.py            cocotb + formal runner (no make required)
+fv/
+  test_formal_golden.py   Z3 bit-vector proofs of the datapath
+  test_formal_rtl.py      Yosys/SymbiYosys runner: RTL proofs, covers, mutation tests
+  sva/                    external SystemVerilog assertions + bind files
+  pp_buffer.sby           SymbiYosys config, ping_pong_buffer
+  llm_axis.sby            SymbiYosys config, llm_decode_top m_axis
 scripts/
   synth.tcl               Yosys (xc7 + ECP5 + nextpnr) / Vivado non-project synthesis
   llm_decode_top.gtkw     GTKWave signal layout
 docs/                     design documentation (see the index below)
-Makefile                  sim_kv / sim_top / sim_top8 / wave / synth / clean
+Makefile                  sim_kv / sim_top / sim_top8 / formal / check / wave / synth / clean
 ```
 
 ---
@@ -109,7 +115,8 @@ python tb/run_tests.py kv            # KV cache unit tests          (make sim_kv
 python tb/run_tests.py top           # end-to-end, 4x4 array        (make sim_top)
 python tb/run_tests.py top8          # end-to-end, 8x8 array        (make sim_top8)
 python tb/run_tests.py top_w1        # end-to-end, 32-bit result port (make sim_top_w1)
-python tb/run_tests.py all           # everything                   (make sim)
+python tb/run_tests.py formal        # Z3 + Yosys/SymbiYosys proofs (make formal)
+python tb/run_tests.py all           # all sims + formal            (make check)
 ```
 
 Expected tail:
@@ -119,8 +126,14 @@ Expected tail:
 [run_tests] .../sim_build/top/results.xml: 4/4 passed
 [run_tests] .../sim_build/top8/results.xml: 4/4 passed
 [run_tests] .../sim_build/top_w1/results.xml: 4/4 passed
+[run_tests] formal: test_formal_golden.py: PASS
+[run_tests] formal: test_formal_rtl.py: PASS
 [run_tests] OVERALL: PASS
 ```
+
+The `formal` target runs `fv/test_formal_golden.py` (Z3 bit-vector proofs) and `fv/test_formal_rtl.py`
+(Yosys + SymbiYosys + Z3 on the RTL, with `bind`-attached SVA). The second needs `yosys` (slang plugin),
+`sby` and `z3` from the OSS CAD Suite; the runner also looks in `$OSS_CAD_SUITE` and `~/oss-cad-suite`.
 
 Knobs: `CORE_SEED=<n>` changes the random stimulus, and `CORE_STEPS=<n>` sets the decode-loop length
 (minimum 100).
@@ -157,6 +170,8 @@ Reports land in `build/synth/`: `yosys_xc7_*.rpt` (Xilinx 7-series resources),
 | Core 4×4 (`top`) | 4/4 | 120 decode steps, **31 208 INT32 results bit-exact** under random `tvalid` gaps and 45 % `tready` stalls; saturation / zero / alternating-polarity corners; ping-pong backpressure |
 | Core 8×8 (`top8`) | 4/4 | Same suite, **62 416 results bit-exact** |
 | Core 4×4, 32-bit result port (`top_w1`) | 4/4 | Same suite through the narrow port (`OUT_LANES = 1`) |
+| Formal, Z3 (`fv/test_formal_golden.py`) | 19/19 | Quantiser / dequantiser equivalence, no-overflow, cache pointer invariants, read-FSM co-simulation against the golden model, PE and accumulator bounds |
+| Formal, RTL (`fv/test_formal_rtl.py`) | 6/6 | Yosys + SymbiYosys + Z3 on the real RTL via `bind`ed SVA: ping-pong banks never both `FILLING` / `COMPUTE`, no write into a `COMPUTE` bank, deadlock-free, every FSM state covered; `m_axis` `tdata` / `tlast` / `tvalid` stable under backpressure (k-induction, unbounded); 7/7 RTL mutants caught |
 
 ### Implementation
 
@@ -194,6 +209,7 @@ non-project flow.
 | [02 — Microarchitecture & RTL](docs/02_microarchitecture_and_rtl.md) | Module hierarchy, signal dictionaries, parser/engine FSMs, tile-overlap rules, **measured** cycle-by-cycle timeline, synthesis guidelines (latches, resets, memory collisions) |
 | [03 — Verification Guide](docs/03_verification_guide.md) | cocotb ↔ VPI bridge, golden model, every test and what it proves, VCD/GTKWave guide, coverage matrix, assertion checklist, mutation checks |
 | [04 — PPA & Synthesis](docs/04_ppa_and_synthesis.md) | Resource utilisation, INT4 BRAM savings vs. unpacker/quantiser LUT cost, critical-path analysis and the timing-closure log, sustained GOPS and effective GB/s, scaling to 8×8 |
+| [05 — Formal Verification](docs/05_formal_verification.md) | Every proven property: Z3 bit-vector proofs and Yosys/SymbiYosys RTL proofs (bank exclusion, deadlock freedom, AXI backpressure), covers, mutation tests, limits |
 
 ---
 

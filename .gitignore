@@ -1,0 +1,6 @@
+build/
+sim_build/
+__pycache__/
+.pytest_cache/
+*.vcd
+*.vvp

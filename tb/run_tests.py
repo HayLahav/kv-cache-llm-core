@@ -6,7 +6,8 @@ run_tests.py -- Build and run the cocotb regressions on Icarus Verilog.
     python tb/run_tests.py top           # end-to-end core, 4x4 array
     python tb/run_tests.py top8          # end-to-end core, 8x8 array
     python tb/run_tests.py top_w1        # end-to-end core, 4x4, 32-bit result port
-    python tb/run_tests.py all --waves   # everything, dump VCDs
+    python tb/run_tests.py formal        # Z3 golden proofs + Yosys/sby RTL proofs (fv/)
+    python tb/run_tests.py all --waves   # everything (sims + formal), dump VCDs
 
 Waveforms (with --waves) land in sim_build/<target>/dump.vcd.
 Environment overrides: CORE_SEED, CORE_STEPS.
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -123,6 +125,20 @@ def run_target(name: str, waves: bool, testcase: str | None) -> bool:
     return _all_passed(results)
 
 
+FORMAL_SCRIPTS = [ROOT / "fv" / "test_formal_golden.py", ROOT / "fv" / "test_formal_rtl.py"]
+
+
+def run_formal() -> bool:
+    """Run the Z3 bit-vector proofs and the Yosys/SymbiYosys RTL proofs (fv/)."""
+    ok = True
+    for script in FORMAL_SCRIPTS:
+        print(f"[run_tests] formal: {script.relative_to(ROOT)}", flush=True)
+        rc = subprocess.run([sys.executable, str(script)], cwd=ROOT).returncode
+        print(f"[run_tests] formal: {script.name}: {'PASS' if rc == 0 else 'FAIL'}")
+        ok &= rc == 0
+    return ok
+
+
 def _all_passed(results_xml) -> bool:
     import xml.etree.ElementTree as ET
 
@@ -139,7 +155,7 @@ def _all_passed(results_xml) -> bool:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("target", choices=list(TARGETS) + ["all"])
+    ap.add_argument("target", choices=list(TARGETS) + ["formal", "all"])
     ap.add_argument("--waves", action="store_true", help="dump sim_build/<target>/dump.vcd")
     ap.add_argument("--testcase", default=None, help="run a single cocotb test by name")
     args = ap.parse_args()
@@ -149,10 +165,17 @@ def main() -> int:
         [str(TB)] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])
     )
 
-    names = list(TARGETS) if args.target == "all" else [args.target]
+    if args.target == "formal":
+        names, formal = [], True
+    elif args.target == "all":
+        names, formal = list(TARGETS), True
+    else:
+        names, formal = [args.target], False
     ok = True
     for name in names:
         ok &= run_target(name, args.waves, args.testcase)
+    if formal:
+        ok &= run_formal()
     print("[run_tests] OVERALL:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
