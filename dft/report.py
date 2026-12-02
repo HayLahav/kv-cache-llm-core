@@ -31,7 +31,7 @@ def atpg(name):
         pats=num(r"after compaction\s*:\s*(\d+)", at, int), pre=num(r"before compaction\s*:\s*(\d+)", at, int),
         fc=num(r"Fault coverage\s*:\s*([\d.]+)", at), tot=num(r"collapsed faults\s*:\s*(\d+)", at, int),
         red=num(r"redundant faults\s*:\s*(\d+)", at, int), abo=num(r"aborted faults\s*:\s*(\d+)", at, int),
-        bt=num(r"(?i)backtrack limit\s*:\s*(\d+)", at, int), cpu=num(r"Total\s*:\s*([\d.]+) Secs", at),
+        bt=num(r"(?i)backtrack limit[^:\n]*:\s*(\d+)", at, int), cpu=num(r"Total\s*:\s*([\d.]+) Secs", at),
         seed=num(r"random number generator seed\s*:\s*(\d+)", at, int))
     d["det"] = d["tot"] - d["red"] - d["abo"]
     d["fcc"] = 100.0 * d["det"] / d["tot"]; d["tc"] = 100.0 * d["det"] / (d["tot"] - d["red"])

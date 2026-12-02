@@ -29,4 +29,11 @@ python3 "$ROOT/dft/scan_apply.py" pe.chain.v pe_a.test "$CELLS" scan_apply --run
 if [ "${XCHECK_FI:-1}" = 1 ]; then
   echo "--- fault injection on the PE scan netlist: every cell-output net, stuck-at-0 and stuck-at-1"
   python3 "$ROOT/dft/fault_sample.py" pe.chain.v pe_a.test "$CELLS" fi_all -n 0 -j 4 | tee fault_injection.log
+  echo "--- harness controls: a no-op force must NOT be detected (PASS), rst_n stuck low must be (FAIL)"
+  # scan_apply exits non-zero when it sees a mismatch; that is the expected outcome for the second control
+  for c in "ctl_noop rst_n =1 (fault-free value)" "ctl_rst rst_n =0 (stuck-at-0)"; do
+    set -- $c; d=$1; net="$2 $3"; shift 3
+    r=$(python3 "$ROOT/dft/scan_apply.py" pe.chain.v pe_a.test "$CELLS" "$d" --force "$net" --run 2>&1 | grep -E "SCAN_APPLY_(PASS|FAIL)" || true)
+    echo "  force $net $*: $r"
+  done
 fi

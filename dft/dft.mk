@@ -1,5 +1,5 @@
 # DFT flow: scan insertion + stuck-at ATPG + verification. Run from the repo root:
-#   make dft            # everything (about 20 min on 4 cores, mostly gate-level simulation)
+#   make dft            # everything (about 15 min on 4 cores, mostly ATPG and gate-level simulation)
 #   make dft-setup      # one-time tool install under build/dft_tools
 # Individual stages: dft-synth dft-chain dft-atpg dft-verify-func dft-verify-scan dft-report
 # Extras (not part of `make dft`): dft-atpg-hi (higher ATPG effort), dft-tap (JTAG TAP), dft-xcheck-pe
