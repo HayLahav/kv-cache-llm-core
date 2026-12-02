@@ -31,3 +31,7 @@ check:
 
 clean:
 	$(PYTHON) -c "import shutil; shutil.rmtree('sim_build', ignore_errors=True)"
+
+# ---- DFT: scan insertion + ATPG (see dft/README.md, docs/06_dft.md) ----
+# make dft-setup && make dft     (needs yosys, iverilog, g++, git; builds into build/dft)
+include dft/dft.mk
