@@ -9,7 +9,9 @@ wrapper <out_dir>/llm_decode_top_wrap.v is a module named `llm_decode_top` with
 exactly the RTL's parameters and functional ports, so the unchanged cocotb tests
 (tb/test_llm_core.py) can be run against the netlist. The wrapper
   * puts a behavioural dft_sram_model back on every sram_* port group,
-  * ties scan_enable-type ports (test, shift, sin, tck) to 0 = functional mode,
+  * ties the DFT inputs (test, shift, sin, tck and, with a JTAG TAP, tdi/tms/trst)
+    to 0 = functional mode (trst is active-low: the TAP stays in reset), leaves
+    sout/tdo open,
   * re-exposes the three internal nets the tests peek at
     (pp_wr_en, e_state, pp_bank_state), kept by dft/synth.tcl.
 """
@@ -25,8 +27,9 @@ text = netlist.read_text()
 ports = {}   # name -> (dir, width)
 for m in re.finditer(r"^\s*(input|output)\s*(\[(\d+):0\])?\s*(\w+);", text, re.M):
     ports[m.group(4)] = (m.group(1), int(m.group(3)) + 1 if m.group(3) else 1)
-scan_in = [p for p in ("test", "shift", "sin", "tck") if p in ports]
-func = {n: v for n, v in ports.items() if not n.startswith("sram_") and n not in scan_in + ["sout"]}
+scan_in = [p for p in ("test", "shift", "sin", "tck", "tdi", "tms", "trst") if p in ports]   # DFT inputs, held 0
+scan_out = [p for p in ("sout", "tdo", "tdo_paden_o") if p in ports]                          # DFT outputs, left open
+func = {n: v for n, v in ports.items() if not n.startswith("sram_") and n not in scan_in + scan_out}
 
 # ---- parameters of the RTL top (defaults must match, the tests pass them as -P)
 hdr = (root / "rtl" / "llm_decode_top.v").read_text()
@@ -46,10 +49,10 @@ w.append(",\n".join(decls) + "\n);")
 for n, (d, wd) in ports.items():
     if n.startswith("sram_"):
         w.append(f"    wire {'[%d:0] ' % (wd-1) if wd > 1 else ''}{n};")
-if "sout" in ports:
-    w.append("    wire sout_unused;")
+for n in scan_out:
+    w.append(f"    wire {n}_unused;")
 conns = [f".{n}({n})" for n in func] + [f".{n}({n})" for n in ports if n.startswith("sram_")]
-conns += [f".{n}(1'b0)" for n in scan_in] + ([".sout(sout_unused)"] if "sout" in ports else [])
+conns += [f".{n}(1'b0)" for n in scan_in] + [f".{n}({n}_unused)" for n in scan_out]
 w.append("    llm_decode_top_gl u_dut (\n        " + ",\n        ".join(conns) + "\n    );")
 for pre, depth, width, ab in srams:
     w.append(f"""    dft_sram_model #(.DEPTH({depth}), .WIDTH({width}), .ABITS({ab})) m_{pre} (
@@ -57,7 +60,7 @@ for pre, depth, width, ab in srams:
         .WR_EN({pre}_WR_EN), .WR_ADDR({pre}_WR_ADDR), .WR_DATA({pre}_WR_DATA));""")
 # nets the testbench peeks at (`fault chain` renames them to \__uuf__.<name>)
 def net(name, text):
-    for pre in ("", "__uuf__."):
+    for pre in ("", "__uuf__.", "__dut__.__uuf__."):
         if re.search(r"\\%s%s(\[\d+\])? " % (re.escape(pre), name), text) or re.search(r"wire %s%s;" % (re.escape(pre), name), text):
             return pre
     raise SystemExit(f"net {name} not found in netlist")

@@ -24,13 +24,18 @@ chain = rd("chain.log")
 internal, boundary, total = (num(p, chain, int) for p in (r"Internal scan chain successfully constructed. Length:\s+(\d+)",
                                                            r"Boundary scan cells successfully chained. Length:\s+(\d+)",
                                                            r"Total scan-chain length:\s+(\d+)"))
-at = rd("atpg/atalanta.log")
-pats = num(r"after compaction\s*:\s*(\d+)", at, int); pre = num(r"before compaction\s*:\s*(\d+)", at, int)
-fc = num(r"Fault coverage\s*:\s*([\d.]+)", at); tot = num(r"collapsed faults\s*:\s*(\d+)", at, int)
-red = num(r"redundant faults\s*:\s*(\d+)", at, int); abo = num(r"aborted faults\s*:\s*(\d+)", at, int)
-det = tot - red - abo if None not in (tot, red, abo) else None
-tc = 100.0 * det / (tot - red) if det is not None else None
-bt = num(r"backtrack limit\s*:\s*(\d+)", at, int)
+def atpg(name):
+    at = rd(name)
+    if "Fault coverage" not in at: return None
+    d = dict(
+        pats=num(r"after compaction\s*:\s*(\d+)", at, int), pre=num(r"before compaction\s*:\s*(\d+)", at, int),
+        fc=num(r"Fault coverage\s*:\s*([\d.]+)", at), tot=num(r"collapsed faults\s*:\s*(\d+)", at, int),
+        red=num(r"redundant faults\s*:\s*(\d+)", at, int), abo=num(r"aborted faults\s*:\s*(\d+)", at, int),
+        bt=num(r"(?i)backtrack limit\s*:\s*(\d+)", at, int), cpu=num(r"Total\s*:\s*([\d.]+) Secs", at),
+        seed=num(r"random number generator seed\s*:\s*(\d+)", at, int))
+    d["det"] = d["tot"] - d["red"] - d["abo"]
+    d["fcc"] = 100.0 * d["det"] / d["tot"]; d["tc"] = 100.0 * d["det"] / (d["tot"] - d["red"])
+    return d
 
 def gl(name):
     t = rd(name)
@@ -56,15 +61,21 @@ L.append("Scan chain (Fault 0.9.4)")
 L.append(f"  chains: 1   internal scan flops: {internal}   boundary/collar cells: {boundary}   total length: {total}")
 L.append(f"  integrity test (Fault): {'PASS' if 'Scan chain verified successfully' in chain else 'NOT CONFIRMED'}")
 L.append("")
-L.append("Stuck-at ATPG (Atalanta 2.0, full-scan combinational model, rst_n held inactive)")
-L.append(f"  collapsed faults: {tot}   detected: {det}   redundant (proven untestable): {red}   aborted: {abo}   backtrack limit: {bt}")
-L.append(f"  fault coverage  = detected / all          = {100.0*det/tot:.3f} %   (Atalanta reports {fc} %)" if det is not None else "  n/a")
-L.append(f"  test coverage   = detected / (all - redundant) = {tc:.3f} %" if tc is not None else "")
-L.append(f"  patterns: {pats} after compaction ({pre} before)   scan cycles to apply all: {pats * (total + 1) if pats and total else 'n/a'} (+ last unload)")
+A = atpg("atpg/atalanta.log"); AH = atpg("atpg_hi/atalanta.log")
+L.append("Stuck-at ATPG (Atalanta 2.0, full-scan combinational model of the pre-scan netlist, rst_n held inactive)")
+for tag, d in (("default effort", A), ("higher effort", AH)):
+    if not d: continue
+    L.append(f"  [{tag}] backtrack limit {d['bt']}, seed {d['seed']}, {d['cpu']} s CPU")
+    L.append(f"    collapsed faults {d['tot']}: detected {d['det']}, redundant (proven untestable) {d['red']}, aborted {d['abo']}")
+    L.append(f"    fault coverage = detected / all                 = {d['fcc']:.3f} %")
+    L.append(f"    test coverage  = detected / (all - redundant)   = {d['tc']:.3f} %")
+    L.append(f"    patterns: {d['pats']} after compaction ({d['pre']} before); scan test length {d['pats'] * (total + 1) + total} clock cycles")
 L.append("")
 L.append("Functional safety (existing cocotb tests, unchanged, gate level, SRAM models re-attached)")
 L.append(f"  non-scan netlist           : {f0[0]}/{f0[1]} tests pass")
 L.append(f"  scan netlist, test=shift=0 : {f1[0]}/{f1[1]} tests pass")
+f2 = gl("gl_tap_tests.log")
+if f2[0] is not None: L.append(f"  scan + JTAG TAP, TAP idle  : {f2[0]}/{f2[1]} tests pass")
 L.append("")
 L.append("Scan pattern application (gate-level simulation of the scan netlist)")
 if sa:
@@ -72,4 +83,11 @@ if sa:
     L.append(f"  {sa.group(3)} response bits compared against Atalanta's expected responses, {sa.group(4)} mismatches")
 else:
     L.append("  not run")
+tap = rd("tap_stat.rpt")
+if tap:
+    t_cells, t_area = num(r"Number of cells:\s+(\d+)", tap, int), num(r"Chip area for module .*?: ([\d.]+)", tap)
+    t_ok = "PASS" if "Tap port verified successfully" in rd("tap.log") else "NOT CONFIRMED"
+    L.append("")
+    L.append("JTAG TAP (Fault `tap`) on top of the scan netlist")
+    L.append(f"  {t_cells} cells, area {t_area:.1f} um^2 ({pct(t_area, area1)} vs scan netlist); Fault's TAP integrity simulation: {t_ok}")
 print("\n".join(l for l in L if l is not None))
