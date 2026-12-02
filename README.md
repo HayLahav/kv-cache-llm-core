@@ -5,6 +5,7 @@
 ![Formal Golden](https://img.shields.io/badge/Z3%20Formal%20Golden-19%2F19%20PROVED-brightgreen)
 ![Formal RTL](https://img.shields.io/badge/SymbiYosys%20RTL-6%2F6%20UNBOUNDED-brightgreen)
 ![Mutation](https://img.shields.io/badge/Mutation%20Testing-9%2F9%20Mutants%20Caught-brightgreen)
+![DFT](https://img.shields.io/badge/DFT-scan%20chain%20%2B%20stuck--at%20ATPG-blue)
 
 **A synthesizable Verilog-2001 StreamingLLM decode accelerator: Attention-Sink + circular sliding-window
 KV cache (fixed 68 rows), on-the-fly INT8→INT4 quantisation, a dual-bank ping-pong buffer that hides operand
@@ -157,8 +158,18 @@ fv/
 scripts/
   synth.tcl               Yosys (xc7 + ECP5 + nextpnr) / Vivado non-project synthesis
   llm_decode_top.gtkw     GTKWave signal layout
+dft/                      open-source DFT flow: scan insertion + stuck-at ATPG (netlist level, rtl/ untouched)
+  synth.tcl               RTL -> sky130 netlist, SRAM arrays cut out (pins become ports = scan collar)
+  setup_tools.sh          pinned install: Fault 0.9.4, Atalanta 2.0, sky130 Liberty + cell models
+  dft.mk                  make dft-* targets (included by the Makefile)
+  scan_apply.py           ATPG patterns -> scan shift/capture testbench, bit-by-bit response check
+  gl_wrapper.py, run_gl_tests.py, sram_model.v   unchanged cocotb tests on the gate-level netlists
+  fix_bench.py, fault_sample.py, report.py, xcheck_pe.sh   Atalanta glue, fault injection, report, PE cross-check
+  README.md               one-page usage
 docs/                     design documentation (see the index below)
 Makefile                  sim_kv / sim_top / sim_top8 / formal / check / wave / synth / clean
+                          dft-setup / dft / dft-extras (+ dft-synth dft-chain dft-atpg dft-atpg-hi dft-tap
+                          dft-verify-func dft-verify-scan dft-report dft-xcheck-pe dft-clean)
 ```
 
 ---
@@ -236,6 +247,16 @@ vivado -mode batch -source scripts/synth.tcl       # make vivado  (if Vivado is 
 Reports land in `build/synth/`: `yosys_xc7_*.rpt` (Xilinx 7-series resources),
 `yosys_ecp5_util.rpt`, and `nextpnr_ecp5.log` (placed-and-routed Fmax and critical path).
 
+### 5. DFT: scan chain + stuck-at ATPG
+
+```bash
+make dft-setup     # once, ~20 s: Fault 0.9.4, Atalanta, sky130 Liberty (needs yosys, iverilog, g++, git)
+make dft           # ~15 min: synth, scan insertion, ATPG, gate-level checks -> build/dft/dft_report.txt
+make dft-extras    # optional: higher-effort ATPG, JTAG TAP, single-PE cross-check + fault injection
+```
+
+Details, design choices and limitations: [docs/06_dft.md](docs/06_dft.md).
+
 ---
 
 ## Results
@@ -250,6 +271,22 @@ Reports land in `build/synth/`: `yosys_xc7_*.rpt` (Xilinx 7-series resources),
 | Core 4×4, 32-bit result port (`top_w1`) | 4/4 | Same suite through the narrow port (`OUT_LANES = 1`) |
 | Formal, Z3 (`fv/test_formal_golden.py`) | 19/19 | Quantiser / dequantiser equivalence, no-overflow, cache pointer invariants, read-FSM co-simulation against the golden model, PE and accumulator bounds |
 | Formal, RTL (`fv/test_formal_rtl.py`) | 6/6 | Yosys + SymbiYosys + Z3 on the real RTL via `bind`ed SVA: ping-pong banks never both `FILLING` / `COMPUTE`, no write into a `COMPUTE` bank, deadlock-free, every FSM state covered; `m_axis` `tdata` / `tlast` / `tvalid` stable under backpressure (k-induction, unbounded); 7/7 RTL mutants caught |
+
+### DFT: scan insertion + stuck-at ATPG (sky130_fd_sc_hd, open-source flow)
+
+Gate-level, 4×4 core, produced by `make dft` / `make dft-extras` (details and caveats in [docs/06_dft.md](docs/06_dft.md)).
+
+| Item | Result |
+|------|--------|
+| Scan structure | 1 chain, 4 910 scan elements = 4 167 internal flops + 743 boundary/collar cells; Fault's chain-integrity test passes |
+| Memories | the four SRAMs (16 896 bits) are cut out and their pins scanned as a collar; the arrays themselves are **not tested** (MBIST is future work) |
+| Area overhead | 197 367 → 274 701 µm² (**+39.2 %**), cells 20 469 → 26 664 (+30.3 %), SRAM arrays excluded |
+| Stuck-at ATPG (Atalanta, 115 396 collapsed faults, `rst_n` tied inactive) | **98.854 % fault coverage / 99.695 % test coverage**, 8 672 patterns (higher effort: 99.051 % / 99.911 %, 8 601 patterns) |
+| Function preserved | the unchanged cocotb suite passes **4/4** on the gate-level scan netlist with scan off (also on the non-scan netlist and with a JTAG TAP idle) |
+| Patterns apply | 64 patterns shifted through the 4 910-bit chain in gate-level simulation: 314 240 response bits, 0 mismatches |
+| Independent check (one PE) | all 2 250 stuck-at faults on gate-output nets of the PE scan netlist are detected by its patterns |
+
+Not implemented: MBIST, compression, transition ATPG, STA, multiple chains.
 
 ### Post-route FPGA PPA (Lattice ECP5 LFE5UM-85F, speed 8)
 
@@ -302,6 +339,7 @@ non-project flow.
 | [03 — Verification Guide](docs/03_verification_guide.md) | cocotb ↔ VPI bridge, golden model, every test and what it proves, VCD/GTKWave guide, coverage matrix, assertion checklist, mutation checks |
 | [04 — PPA & Synthesis](docs/04_ppa_and_synthesis.md) | Resource utilisation, INT4 BRAM savings vs. unpacker/quantiser LUT cost, critical-path analysis and the timing-closure log, sustained GOPS and effective GB/s, scaling to 8×8 |
 | [05 — Formal Verification](docs/05_formal_verification.md) | Every proven property: Z3 bit-vector proofs and Yosys/SymbiYosys RTL proofs (bank exclusion, deadlock freedom, AXI backpressure), covers, mutation tests, limits |
+| [06 — DFT: Scan & ATPG](docs/06_dft.md) | Open-source scan-insertion and stuck-at ATPG flow (Yosys, Fault, Atalanta, sky130): memory handling, scan architecture, coverage and overhead results, gate-level function checks, JTAG TAP, limitations, exact reproduction commands |
 
 ---
 
